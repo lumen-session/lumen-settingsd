@@ -1,4 +1,5 @@
 import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, time, unittest
+from unittest import mock
 
 prefix = sys.argv.pop(1)
 sys.path.insert(0, prefix + "/share/lumen-wm")
@@ -30,6 +31,31 @@ class Automount(unittest.TestCase):
         for v in (Volume(mount=object()), Volume(can=False), Volume(should=False)):
             self.assertFalse(settingsd.automount(v))
             self.assertEqual(v.mounted, 0)
+
+    def locked_then(self, unlock):
+        """Two drives come in while locked; unlock(volumes) does what happens next, up to the unlocking."""
+        locked, timers = [True], []
+        volumes = [Volume(), Volume()]
+        with mock.patch.object(settingsd, "session_locked", lambda: locked[0]), \
+                mock.patch.object(settingsd.GLib, "timeout_add_seconds", lambda s, f: timers.append(f) or 7):
+            for v in volumes:
+                self.assertFalse(settingsd.automount(v))
+            self.assertEqual(len(timers), 1)
+            self.assertTrue(timers[0]())            # still locked: looks again later
+            self.assertEqual([v.mounted for v in volumes], [0, 0])
+            unlock(volumes)
+            locked[0] = False
+            self.assertFalse(timers[0]())           # nothing left to wait for
+        return [v.mounted for v in volumes]
+
+    def test_a_drive_that_came_in_while_locked_is_mounted_on_unlock(self):
+        self.assertEqual(self.locked_then(lambda volumes: None), [1, 1])
+
+    def test_a_drive_taken_out_or_mounted_while_locked_is_left(self):
+        def meanwhile(volumes):
+            settingsd.forget(volumes[0])
+            volumes[1].m = object()
+        self.assertEqual(self.locked_then(meanwhile), [0, 0])
 
     def test_the_setting_can_forbid_it(self):
         settingsd.store.get = lambda ch, p, d=None: "false" if p == "/automount" else d

@@ -220,15 +220,42 @@ def session_locked():
     return bool(session.get("LockedHint")) or not session.get("Active", True)
 
 
+waiting = []            # drives that came in while the session was locked
+unlock_timer = 0
+
+
+def mount_waiting():
+    """Looks whether the session is still locked and, once it is not, mounts the drives that waited for that."""
+    global unlock_timer
+    if waiting and session_locked():
+        return True
+    volumes, waiting[:] = waiting[:], []
+    unlock_timer = 0
+    for volume in volumes:
+        automount(volume)
+    return False
+
+
+def forget(volume):
+    """The drive was taken out."""
+    if volume in waiting:
+        waiting.remove(volume)
+
+
 def automount(volume, notify=True):
     """Mounts a drive that has just come in (a stick, a card, a disk), as thunar-volman did; True if it was asked.
     Drives that the system says must be left alone, ones already mounted and ones the settings forbid stay as they are,
-    and so does any that comes in while the session is locked."""
+    and one that comes in while the session is locked waits for the unlocking."""
     if store.get("removable", "/automount", "true") == "false":
         return False
     if volume.get_mount() is not None or not volume.can_mount() or not volume.should_automount():
         return False
     if session_locked():
+        global unlock_timer
+        if volume not in waiting:
+            waiting.append(volume)
+        if not unlock_timer:        # a locker says nothing when it goes, so ask again now and then
+            unlock_timer = GLib.timeout_add_seconds(2, mount_waiting)
         return False
 
     def mounted(vol, result):
@@ -282,6 +309,7 @@ def main():
     daemon.apply()
     volumes = Gio.VolumeMonitor.get()
     volumes.connect("volume-added", lambda m, v: automount(v))
+    volumes.connect("volume-removed", lambda m, v: forget(v))
     for v in volumes.get_volumes():
         automount(v)
     GLib.MainLoop().run()
