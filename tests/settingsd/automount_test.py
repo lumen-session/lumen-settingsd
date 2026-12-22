@@ -1,4 +1,4 @@
-import importlib.machinery, importlib.util, json, os, sys, tempfile, unittest
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, time, unittest
 
 prefix = sys.argv.pop(1)
 sys.path.insert(0, prefix + "/share/lumen-wm")
@@ -6,6 +6,7 @@ loader = importlib.machinery.SourceFileLoader("settingsd", prefix + "/bin/lumen-
 spec = importlib.util.spec_from_loader("settingsd", loader)
 settingsd = importlib.util.module_from_spec(spec)
 loader.exec_module(settingsd)
+from gi.repository import GLib
 
 
 class Volume:
@@ -35,6 +36,33 @@ class Automount(unittest.TestCase):
         v = Volume()
         self.assertFalse(settingsd.automount(v))
         self.assertEqual(v.mounted, 0)
+
+    def test_nothing_is_mounted_while_a_locker_holds_the_screen(self):
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(shutil.which("sleep"), d + "/i3lock")
+            locker = subprocess.Popen([d + "/i3lock", "60"])
+            try:
+                v = Volume()
+                self.assertFalse(settingsd.automount(v))
+                self.assertEqual(v.mounted, 0)
+            finally:
+                locker.kill()
+                locker.wait()
+
+    def test_nothing_is_mounted_while_logind_says_the_session_is_locked_or_away(self):
+        for active, locked, mounted in ((True, True, 0), (False, False, 0), (True, False, 1)):
+            class Bus:
+                def call_sync(self, *args):
+                    return GLib.Variant("(a{sv})", ({"Active": GLib.Variant("b", active),
+                                                     "LockedHint": GLib.Variant("b", locked)},))
+            real = settingsd.Gio.bus_get_sync
+            settingsd.Gio.bus_get_sync = lambda *a: Bus()
+            try:
+                v = Volume()
+                settingsd.automount(v)
+                self.assertEqual(v.mounted, mounted, (active, locked))
+            finally:
+                settingsd.Gio.bus_get_sync = real
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ PREFIX=${1:-/usr/local}
 WORK=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$WORK"' EXIT
 export HOME=$WORK/home XDG_CONFIG_HOME=$WORK/home/.config DISPLAY=${DISP:-:92} NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent      # not the machine's logind
 mkdir -p "$XDG_CONFIG_HOME/lumen"
 n=0 fails=0
 ok() { n=$((n + 1)); if [ "$1" = 0 ]; then echo "ok $n - $2"; else fails=$((fails + 1)); echo "not ok $n - $2"; fi; }
