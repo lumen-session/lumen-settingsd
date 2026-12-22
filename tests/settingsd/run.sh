@@ -8,6 +8,7 @@ PREFIX=${1:-/usr/local}
 WORK=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$WORK"' EXIT
 export HOME=$WORK/home XDG_CONFIG_HOME=$WORK/home/.config DISPLAY=${DISP:-:92} NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent      # not the machine's logind
 mkdir -p "$XDG_CONFIG_HOME/lumen"
 n=0 fails=0
 ok() { n=$((n + 1)); if [ "$1" = 0 ]; then echo "ok $n - $2"; else fails=$((fails + 1)); echo "not ok $n - $2"; fi; }
@@ -65,7 +66,7 @@ until_ eval '[ "$(cat "$WORK/seen" 2>/dev/null)" = "Serif 9" ]'; ok $? "a change
 python3 -B -W ignore "$(dirname "$0")/automount_test.py" "$PREFIX" >"$WORK/am" 2>&1; ok $? "a drive that comes in is mounted, unless told not to"
 
 # a second one does not fight for it
-PYTHONPATH=$PREFIX/share/lumen-wm "$PREFIX/bin/lumen-settingsd" 2>"$WORK/err2"; [ $? = 1 ] && grep -q 'another settings manager' "$WORK/err2"
+PYTHONPATH=$PREFIX/share/lumen-wm "$PREFIX/bin/lumen-settingsd" 2>"$WORK/err2"; [ $? = 69 ] && grep -q 'another settings manager' "$WORK/err2"
 ok $? "a second daemon says so and leaves"
 kill $DPID 2>/dev/null; wait $DPID 2>/dev/null
 ! grep -E 'Traceback|Error' "$WORK/err"; ok $? "with nothing to complain about"
