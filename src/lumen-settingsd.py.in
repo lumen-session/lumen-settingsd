@@ -1,8 +1,9 @@
 #!/usr/bin/python3 -I
 """lumen-settingsd: applies Lumen's settings (lumen-settings keeps them in ~/.config/lumen/settings.json): the look
-of GTK programs, as an XSETTINGS manager, and the keyboard and the pointers. It takes over what XFCE's xfsettingsd
-did, and applies a change as it is made. Needs Python's GObject introspection, libX11, xset, setxkbmap and xinput."""
-import ctypes, ctypes.util, os, struct, subprocess, sys
+of GTK programs, as an XSETTINGS manager and in GSettings for those on Wayland, and the keyboard and the pointers. It
+takes over what XFCE's xfsettingsd did, and applies a change as it is made. Needs Python's GObject introspection,
+libX11, xset, setxkbmap and xinput."""
+import ctypes, ctypes.util, os, struct, subprocess, sys, time
 
 sys.path.insert(0, "@pkgdatadir@")
 import gi
@@ -10,13 +11,17 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib
 
 import lumen_store as store
+import lumen_wallpapers
 from lumen_system import device_key
 
 # XSETTINGS (freedesktop's spec): who owns the selection _XSETTINGS_S<screen> is the settings manager, and the
 # settings are its property _XSETTINGS_SETTINGS
 STRUCTURE_NOTIFY = 1 << 17
 SKIP = ("Xfce/",)
-LOCKERS = "i3lock|slock|xsecurelock|xtrlock|xlock"     # they cover the screen without telling logind
+# when the wallpaper last changed by itself: a session shorter than the time between two counts too
+TURNED = (os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")) + "/lumen/wallpaper-turned"
+turned_at = None        # the same, when it cannot be written there: the disk is full
+LOCKERS = "i3lock|slock|xsecurelock|xtrlock|xlock|swaylock"     # they cover the screen without telling logind
 
 
 def encode(settings, serial):
@@ -200,6 +205,53 @@ def apply_cursor(xs):
             pass
 
 
+INTERFACE = "org.gnome.desktop.interface"
+GNOME_KEYS = {"/Net/ThemeName": "gtk-theme", "/Net/IconThemeName": "icon-theme", "/Gtk/FontName": "font-name",
+              "/Gtk/CursorThemeName": "cursor-theme", "/Gtk/CursorThemeSize": "cursor-size"}
+
+
+def apply_gnome(xs):
+    """The look for GTK programs on Wayland, which read it from GSettings and not from an XSETTINGS manager. In an X11
+    session GNOME's settings are left alone, as nobody needs them there."""
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    source = Gio.SettingsSchemaSource.get_default()
+    schema = source and source.lookup(INTERFACE, True)
+    if not schema:
+        return
+    settings = Gio.Settings.new(INTERFACE)
+    for prop, key in GNOME_KEYS.items():
+        value = xs.get(prop)
+        if not value or not schema.has_key(key):
+            continue
+        value = GLib.Variant("i", int(value)) if key == "cursor-size" else GLib.Variant("s", str(value))
+        if settings.get_value(key) != value:
+            settings.set_value(key, value)
+
+
+def last_turn():
+    """When the wallpaper last changed by itself, or None."""
+    if turned_at:
+        return turned_at
+    try:
+        with open(TURNED) as f:
+            return float(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def turned():
+    global turned_at
+    turned_at = None
+    try:
+        os.makedirs(os.path.dirname(TURNED), exist_ok=True)
+        with open(TURNED, "w") as f:
+            f.write("%d\n" % time.time())
+    except OSError as e:
+        turned_at = time.time()
+        print("lumen-settingsd: %s" % e, file=sys.stderr)
+
+
 def session_locked():
     """Whether nobody is known to be at this session: a locker covers it, or logind says it is locked or not the one
     shown (dm-tool lock goes to the greeter on another terminal). False if neither can be asked."""
@@ -272,14 +324,51 @@ class Daemon:
     def __init__(self):
         self.xs = XSettings()
         self.timer = 0
+        self.every, self.turning = None, 0
+        self.turn = None
+
+    def wallpaper(self):
+        """Another one every so often, if so set."""
+        every = lumen_wallpapers.every()
+        if every == self.every:
+            return
+        if self.turning:
+            GLib.source_remove(self.turning)
+        self.turning = 0
+        if every and (self.every is not None or last_turn() is None):       # it was just set: from now on
+            turned()
+        self.every = every
+        if every:
+            self.look_again()
+
+    def look_again(self, soonest=5):
+        """By the clock, in case the computer sleeps meanwhile or somebody sets it."""
+        left = (last_turn() or 0) + self.every - time.time()
+        self.turning = GLib.timeout_add_seconds(int(max(soonest, min(60, left + 0.5))), self.next_wallpaper)
+
+    def next_wallpaper(self):
+        """Not while the one before is still changing, nor while nobody looks: then as soon as somebody does."""
+        last, now = last_turn() or 0, time.time()
+        due = not last <= now < last + self.every - 0.5
+        if due and (self.turn is None or self.turn.poll() is not None) and not session_locked():
+            turned()
+            try:
+                self.turn = subprocess.Popen(["lumen-wallpaper", "--next"], stdin=subprocess.DEVNULL)
+            except OSError as e:
+                print("lumen-settingsd: %s" % e, file=sys.stderr)
+            due = False
+        self.look_again(15 if due and self.every > 15 else 5)
+        return False
 
     def apply(self):
         self.timer = 0
         xs = store.values("xsettings")
         self.xs.publish(gtk_settings(xs))
         apply_cursor(xs)
+        apply_gnome(xs)
         apply_keyboard(store.values("keyboards"))
         apply_pointers(store.values("pointers"))
+        self.wallpaper()
         return False
 
     def soon(self, *_):
