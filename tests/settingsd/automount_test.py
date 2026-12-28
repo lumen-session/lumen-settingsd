@@ -64,16 +64,17 @@ class Automount(unittest.TestCase):
         self.assertEqual(v.mounted, 0)
 
     def test_nothing_is_mounted_while_a_locker_holds_the_screen(self):
-        with tempfile.TemporaryDirectory() as d:
-            shutil.copy(shutil.which("sleep"), d + "/i3lock")
-            locker = subprocess.Popen([d + "/i3lock", "60"])
-            try:
-                v = Volume()
-                self.assertFalse(settingsd.automount(v))
-                self.assertEqual(v.mounted, 0)
-            finally:
-                locker.kill()
-                locker.wait()
+        for name in ("i3lock", "swaylock"):     # X11's and Wayland's
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                shutil.copy(shutil.which("sleep"), d + "/" + name)
+                locker = subprocess.Popen([d + "/" + name, "60"])
+                try:
+                    v = Volume()
+                    self.assertFalse(settingsd.automount(v))
+                    self.assertEqual(v.mounted, 0)
+                finally:
+                    locker.kill()
+                    locker.wait()
 
     def test_nothing_is_mounted_while_logind_says_the_session_is_locked_or_away(self):
         for active, locked, mounted in ((True, True, 0), (False, False, 0), (True, False, 1)):
@@ -89,6 +90,23 @@ class Automount(unittest.TestCase):
                 self.assertEqual(v.mounted, mounted, (active, locked))
             finally:
                 settingsd.Gio.bus_get_sync = real
+
+
+class Wallpaper(unittest.TestCase):
+    def test_when_it_turned_is_known_though_it_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            stamp = d + "/turned"
+            with open(stamp, "w") as f:
+                f.write("1000\n")
+            real = open
+            with mock.patch.object(settingsd, "TURNED", stamp), mock.patch.object(settingsd.sys, "stderr"):
+                with mock.patch("builtins.open", lambda path, mode="r": real(path, mode) if mode == "r" else
+                                real("/dev/full", mode)):
+                    settingsd.turned()
+                    self.assertAlmostEqual(settingsd.last_turn(), time.time(), delta=5)
+                settingsd.turned()
+                self.assertIsNone(settingsd.turned_at)
+                self.assertAlmostEqual(settingsd.last_turn(), time.time(), delta=5)
 
 
 if __name__ == "__main__":
